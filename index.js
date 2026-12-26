@@ -1079,6 +1079,9 @@ class HgCatServer {
   }
 
   buildConfig(base) {
+    // CatPawOpen 宿主要求 /config 的 api 为以 /spider/ 开头的相对路径；
+    // 独立运行时仍返回带主机地址的完整 URL。
+    const apiBase = typeof globalThis.catServerFactory === 'function' ? '' : (base || '');
     return {
       video: {
         sites: [
@@ -1086,13 +1089,13 @@ class HgCatServer {
             key: HG_SITE_KEY,
             name: HG_NAME,
             type: HG_TYPE,
-            api: base + this.typePrefix,
+            api: apiBase + this.typePrefix,
             searchable: 1,
             quickSearch: 1,
             filterable: 1,
           },
         ],
-        danmuSearchUrl: base + '/danmusearch',
+        danmuSearchUrl: apiBase + '/danmusearch',
       },
       read: { sites: [] },
       comic: { sites: [] },
