@@ -254,6 +254,7 @@ class HgClient {
     this.timeoutMs = opts.timeoutMs || 15000;
     this.sessions = new Map();
     this.coverProtocol = null;
+    this.publicEnvelope = null;
   }
 
   headers(extra) {
@@ -295,18 +296,35 @@ class HgClient {
   }
 
   async publicGet(path) {
-    const res = await this.request('POST', '/api/public/request', {
-      headers: { 'X-HG-Public-JSON': '1' },
-      json: { method: 'GET', path, body: '', content_type: '' },
-    });
-    this.ensureOk(res);
-    let json;
+    const tryEnvelope = async (env) => {
+      const headers = env === '/api/public/request'
+        ? { 'X-HG-Public-JSON': '1', Accept: 'application/json' }
+        : { Accept: 'application/json' };
+      const res = await this.request('POST', env, {
+        headers,
+        json: { method: 'GET', path, body: '', content_type: '' },
+      });
+      this.ensureOk(res);
+      let json;
+      try {
+        json = JSON.parse(res.text());
+      } catch (_) {
+        throw new Error('站点接口未返回有效 JSON');
+      }
+      return { data: businessData(json), env };
+    };
+    if (this.publicEnvelope) return (await tryEnvelope(this.publicEnvelope)).data;
     try {
-      json = JSON.parse(res.text());
-    } catch (_) {
-      throw new Error('站点接口未返回有效 JSON');
+      const out = await tryEnvelope('/api/public/request');
+      this.publicEnvelope = out.env;
+      return out.data;
+    } catch (e) {
+      // 旧信封路径失效（404/业务拒绝/非 JSON）时自动切换到站点现行 /api/edge/request
+      if (!/HTTP [45]\d\d|返回失败状态|缺少数据|有效 JSON/.test(String(e && e.message))) throw e;
+      const out = await tryEnvelope('/api/edge/request');
+      this.publicEnvelope = out.env;
+      return out.data;
     }
-    return businessData(json);
   }
 
   async openSession(scope) {
@@ -764,12 +782,17 @@ function createSpider(env) {
       if (tagOptions.length) filters.tags = [{ name: '题材', key: 'tag', value: [{ n: '全部', v: '' }].concat(tagOptions) }];
 
       let list = [];
+      let listErr = '';
       try {
         const value = await client.publicGet('/api/videos?page=1&size=30');
         list = mapVideoPage(value, 1, siteOf(), hostBase, 30).list;
-      } catch (_) {}
+      } catch (err) {
+        listErr = errText(err);
+      }
 
-      return { class: classes, filters, list };
+      const out = { class: classes, filters, list };
+      if (listErr) out.msg = listErr;
+      return out;
     },
 
     async homeVod(ctx) {
