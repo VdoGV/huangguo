@@ -1021,16 +1021,31 @@ class HgCatServer {
   }
 
   listen(port) {
-    const startPort = Number(port) || Number(process.env.DEV_HTTP_PORT || process.env.PORT || 9988);
-    const host = process.env.HOST || '0.0.0.0';
     const self = this;
-    this.server = http.createServer((req, res) => {
+    const handler = (req, res) => {
       self.handle(req, res).catch((err) => {
         try {
           sendJson(res, 500, { error: errText(err) });
         } catch (_) {}
       });
-    });
+    };
+    // CatPawOpen / 猫爪宿主提供 server 工厂并接管监听（127.0.0.1 随机端口）。
+    const factory = typeof globalThis.catServerFactory === 'function'
+      ? globalThis.catServerFactory
+      : null;
+    if (factory) {
+      this.server = factory(handler);
+      return new Promise((resolve, reject) => {
+        self.server.once('error', reject);
+        self.server.listen(() => {
+          self.server.off('error', reject);
+          resolve(self);
+        });
+      });
+    }
+    const startPort = Number(port) || Number(process.env.DEV_HTTP_PORT || process.env.PORT || 9988);
+    const host = process.env.HOST || '0.0.0.0';
+    this.server = http.createServer(handler);
     return new Promise((resolve, reject) => {
       let current = startPort;
       const tryListen = () => {
