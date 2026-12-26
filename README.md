@@ -1,21 +1,21 @@
 # 黄果短剧 · 猫爪（CatPawOpen / CatVodSpiderios）订阅
 
-## 订阅地址（推荐，v2 路径可绕过旧缓存）
+## 订阅地址（推荐，v3 路径可绕过旧缓存）
 
 在猫爪客户端「添加订阅 / 导入」处填写以下 **md5 入口地址**（不要填 `.js` 本体）：
 
 ```
-https://ghproxy.net/https://raw.githubusercontent.com/VdoGV/huangguo/main/v2/index.js.md5
+https://ghproxy.net/https://raw.githubusercontent.com/VdoGV/huangguo/main/v3/index.js.md5
 ```
 
 其他可用入口（任选其一）：
 
 ```
-https://gh-proxy.com/https://raw.githubusercontent.com/VdoGV/huangguo/main/v2/index.js.md5
-https://raw.githubusercontent.com/VdoGV/huangguo/main/v2/index.js.md5
+https://gh-proxy.com/https://raw.githubusercontent.com/VdoGV/huangguo/main/v3/index.js.md5
+https://raw.githubusercontent.com/VdoGV/huangguo/main/v3/index.js.md5
 ```
 
-旧版根目录 `index.js.md5` 也已同步为同一版本；若客户端仍显示旧分类（没有「线路诊断」），说明缓存未刷新，请改用上面的 `v2/` 入口并重启客户端。
+旧版根目录与 `v2/` 也已同步为同一版本；若客户端仍显示旧版，说明缓存未刷新，请改用上面的 `v3/` 入口并重启客户端。
 
 客户端会按 URL Path 自动推导并拉取同目录下的 `index.js` 与 `index.config.js`。
 
