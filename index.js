@@ -25,7 +25,13 @@ const https = require('node:https');
 const zlib = require('node:zlib');
 const crypto = require('node:crypto');
 
-const DEFAULT_SITE = 'https://huangguoai.com';
+const DEFAULT_SITE = 'https://d2f1636icqru0f.cloudfront.net';
+const PUBLISHER_JS = 'https://huang-guo.pages.dev/publish.js';
+const FALLBACK_ORIGINS = [
+  DEFAULT_SITE,
+  'https://d2prlw64zv3q3a.cloudfront.net',
+  'https://huangguoai.com',
+];
 const HG_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
@@ -255,6 +261,64 @@ class HgClient {
     this.sessions = new Map();
     this.coverProtocol = null;
     this.publicEnvelope = null;
+    this.custom = Boolean(opts.custom);
+    this.onOrigin = typeof opts.onOrigin === 'function' ? opts.onOrigin : null;
+    this.origins = null;
+  }
+
+  async loadOrigins() {
+    const out = FALLBACK_ORIGINS.slice();
+    try {
+      const r = await httpFetch('GET', PUBLISHER_JS, {
+        headers: { 'User-Agent': HG_UA },
+        timeoutMs: 5000,
+      });
+      if (r.status >= 200 && r.status < 300) {
+        const list = (name) => {
+          const m = r.text.match(new RegExp('\\b(?:var|let|const)\\s+' + name + '\\s*=\\s*\\[([^\\]]*)\\]'));
+          if (!m) return [];
+          return [...new Set((m[1].match(/["'][^"'\r\n]+["']/g) || []).map((v) => v.slice(1, -1).replace(/\/+$/, '').toLowerCase()))];
+        };
+        const prefixes = list('subdomains');
+        const domains = list('urls');
+        const speed = list('highSpeedUrls');
+        for (const s of speed) if (/^https:\/\//i.test(s)) out.unshift(s);
+        for (let i = 0; i < domains.length * 3 && i < 12; i++) {
+          const p = prefixes[i % prefixes.length];
+          const d = domains[i % domains.length];
+          if (p && d) out.push('https://' + p + '.' + d);
+        }
+      }
+    } catch (_) {}
+    return [...new Set(out)].slice(0, 18);
+  }
+
+  async originWorks(origin) {
+    try {
+      const r = await httpFetch('GET', origin + '/api/videos?page=1&size=1', {
+        headers: this.headers({ Accept: 'application/json' }),
+        timeoutMs: 6000,
+      });
+      if (r.status < 200 || r.status >= 300) return false;
+      const json = JSON.parse(r.text());
+      return [1, 200].includes(Number(json.status)) && Boolean(json.data && Array.isArray(json.data.items));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async ensureOrigin() {
+    if (this.custom || this.origins) return;
+    this.origins = await this.loadOrigins();
+    if (await this.originWorks(this.site)) return;
+    for (const origin of this.origins) {
+      if (origin === this.site) continue;
+      if (await this.originWorks(origin)) {
+        this.site = origin;
+        if (this.onOrigin) this.onOrigin(origin);
+        return;
+      }
+    }
   }
 
   headers(extra) {
@@ -265,16 +329,33 @@ class HgClient {
 
   async request(method, pathOrUrl, opts) {
     const o = opts || {};
-    const url = /^https?:\/\//i.test(pathOrUrl) ? pathOrUrl : this.site + pathOrUrl;
-    const headers = this.headers(o.headers);
+    await this.ensureOrigin();
     let body = null;
     if (o.json !== undefined) {
       body = JSON.stringify(o.json);
-      headers['Content-Type'] = 'application/json';
     }
+    const fullUrl = (site) => /^https?:\/\//i.test(pathOrUrl) ? pathOrUrl : site + pathOrUrl;
+    const doFetch = (site) => {
+      const headers = this.headers(o.headers);
+      if (o.json !== undefined) headers['Content-Type'] = 'application/json';
+      return httpFetch(method, fullUrl(site), { headers, body, timeoutMs: o.timeoutMs || this.timeoutMs });
+    };
     try {
-      return await httpFetch(method, url, { headers, body, timeoutMs: o.timeoutMs || this.timeoutMs });
+      return await doFetch(this.site);
     } catch (e) {
+      if (!this.custom && this.origins && this.origins.length > 1 && /timeout|timed out|超时|ECONN|socket/i.test(String(e && e.message))) {
+        const idx = this.origins.indexOf(this.site);
+        const rest = this.origins.slice(idx + 1).concat(this.origins.slice(0, idx));
+        for (const origin of rest) {
+          if (origin === this.site) continue;
+          if (!(await this.originWorks(origin))) continue;
+          this.site = origin;
+          if (this.onOrigin) this.onOrigin(origin);
+          try {
+            return await doFetch(origin);
+          } catch (_) {}
+        }
+      }
       if (/timeout|timed out|超时/i.test(String(e && e.message))) throw new Error('站点请求超时，请稍后重试');
       throw new Error('无法连接站点，请检查网络或节点');
     }
@@ -678,15 +759,20 @@ function readSpiderConfig(config) {
   const c = (config && (config[HG_KEY] || config.huangguoai)) || {};
   const raw = String(c.url || '').trim();
   let site = DEFAULT_SITE;
+  let custom = false;
   if (raw) {
     try {
       const u = new URL(/^https?:\/\//i.test(raw) ? raw : 'https://' + raw);
-      if (u.protocol === 'http:' || u.protocol === 'https:') site = u.origin;
+      if (u.protocol === 'http:' || u.protocol === 'https:') {
+        site = u.origin;
+        custom = true;
+      }
     } catch (_) {}
   }
   const timeout = Math.max(5, Math.min(30, Number(c.timeout) || 15));
   return {
     site,
+    custom,
     cookie: String(c.cookie || '').replace(/[\r\n]/g, '').trim(),
     timeoutMs: timeout * 1000,
   };
@@ -696,7 +782,7 @@ function createSpider(env) {
   const e = env || {};
   const cfg = readSpiderConfig(e.config);
   const state = { site: cfg.site, cookie: cfg.cookie };
-  const client = new HgClient(cfg);
+  const client = new HgClient(Object.assign({}, cfg, { onOrigin: (s) => { state.site = s; } }));
 
   function siteOf() {
     return state.site;
