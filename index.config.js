@@ -1,1 +1,1 @@
-module.exports = { huangguo: { url: 'https://huangguoai.com', cookie: '', timeout: 15 } };
+module.exports = { huangguo: { cookie: '', timeout: 15 } };
