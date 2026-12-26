@@ -8,12 +8,14 @@
 https://raw.githubusercontent.com/VdoGV/huangguo/main/index.js.md5
 ```
 
-国内网络如出现 503 / 连接失败，改用加速入口：
+国内网络如出现 503 / 连接失败，改用加速入口（推荐第一条）：
 
 ```
-https://gh-proxy.com/https://raw.githubusercontent.com/VdoGV/huangguo/main/index.js.md5
 https://ghproxy.net/https://raw.githubusercontent.com/VdoGV/huangguo/main/index.js.md5
+https://gh-proxy.com/https://raw.githubusercontent.com/VdoGV/huangguo/main/index.js.md5
 ```
+
+注意：代理可能缓存旧版本约 5 分钟；更新插件后若仍报启动失败，先删除旧订阅再重新导入。
 
 客户端会按 URL Path 自动推导并拉取 `index.js` 与 `index.config.js`。
 
