@@ -26,11 +26,30 @@ const zlib = require('node:zlib');
 const crypto = require('node:crypto');
 
 const DEFAULT_SITE = 'https://d2f1636icqru0f.cloudfront.net';
-const PUBLISHER_JS = 'https://huang-guo.pages.dev/publish.js';
+const PUBLISHER_JS_LIST = [
+  'https://huang-guo.pages.dev/publish.js',
+  'https://huangguoai.pages.dev/publish.js',
+];
+// 官方历次发布过的镜像，跨多个 CDN/IP 段内置，避免发布页不可达时可选项过少
 const FALLBACK_ORIGINS = [
   DEFAULT_SITE,
   'https://d2prlw64zv3q3a.cloudfront.net',
-  'https://huangguoai.com',
+  'https://huangguodrama.io',
+  'https://thu.urmzmurai.cc',
+  'https://pku.neczdwfwj.cc',
+  'https://thu.yvpasnlo.cc',
+  'https://pku.yixwiihcd.cc',
+  'https://fdu.urmzmurai.cc',
+  'https://sjtu.neczdwfwj.cc',
+  'https://zju.yvpasnlo.cc',
+  'https://nju.yixwiihcd.cc',
+  'https://fdu.yvpasnlo.cc',
+  'https://sjtu.urmzmurai.cc',
+  'https://zju.neczdwfwj.cc',
+  'https://nju.yvpasnlo.cc',
+  'https://xmu.yixwiihcd.cc',
+  'https://sysu.urmzmurai.cc',
+  'https://whu.neczdwfwj.cc',
 ];
 const HG_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -274,36 +293,37 @@ class HgClient {
 
   async loadOrigins() {
     const out = FALLBACK_ORIGINS.slice();
-    try {
-      const r = await httpFetch('GET', PUBLISHER_JS, {
+    const readPub = async (url) => {
+      const r = await httpFetch('GET', url, {
         headers: { 'User-Agent': HG_UA },
-        timeoutMs: 5000,
+        timeoutMs: 3500,
       });
-      if (r.status >= 200 && r.status < 300) {
-        const list = (name) => {
-          const m = r.text.match(new RegExp('\\b(?:var|let|const)\\s+' + name + '\\s*=\\s*\\[([^\\]]*)\\]'));
-          if (!m) return [];
-          return [...new Set((m[1].match(/["'][^"'\r\n]+["']/g) || []).map((v) => v.slice(1, -1).replace(/\/+$/, '').toLowerCase()))];
-        };
-        const prefixes = list('subdomains');
-        const domains = list('urls');
-        const speed = list('highSpeedUrls');
-        for (const s of speed) if (/^https:\/\//i.test(s)) out.unshift(s);
-        for (let i = 0; i < domains.length * 3 && i < 12; i++) {
-          const p = prefixes[i % prefixes.length];
-          const d = domains[i % domains.length];
-          if (p && d) out.push('https://' + p + '.' + d);
-        }
+      if (r.status < 200 || r.status >= 300) return;
+      const list = (name) => {
+        const m = r.text.match(new RegExp('\\b(?:var|let|const)\\s+' + name + '\\s*=\\s*\\[([^\\]]*)\\]'));
+        if (!m) return [];
+        const clean = m[1].replace(/^\s*\/\/[^\n]*/gm, '');
+        return [...new Set((clean.match(/["'][^"'\r\n]+["']/g) || []).map((v) => v.slice(1, -1).replace(/\/+$/, '').toLowerCase()))];
+      };
+      const prefixes = list('subdomains');
+      const domains = list('urls');
+      const speed = list('highSpeedUrls');
+      for (const s of speed) if (/^https:\/\//i.test(s)) out.unshift(s);
+      for (let i = 0; i < domains.length * 4 && i < 16; i++) {
+        const p = prefixes[i % prefixes.length];
+        const d = domains[i % domains.length];
+        if (p && d) out.push('https://' + p + '.' + d);
       }
-    } catch (_) {}
-    return [...new Set(out)].slice(0, 18);
+    };
+    await Promise.all(PUBLISHER_JS_LIST.map((u) => readPub(u).catch(() => {})));
+    return [...new Set(out)].slice(0, 24);
   }
 
   async originWorks(origin) {
     try {
       const r = await httpFetch('GET', origin + '/api/videos?page=1&size=1', {
         headers: Object.assign(this.headers(), { Referer: origin + '/', Origin: origin, Accept: 'application/json' }),
-        timeoutMs: 4500,
+        timeoutMs: 3500,
       });
       if (r.status < 200 || r.status >= 300) return false;
       const json = JSON.parse(r.text());
@@ -322,15 +342,22 @@ class HgClient {
         const results = await Promise.all(batch.map((origin) => this.originWorks(origin).then((ok) => (ok ? origin : null))));
         return results.find(Boolean) || null;
       };
-      let picked = await probeBatch(list.slice(0, 8));
-      if (!picked && list.length > 8) picked = await probeBatch(list.slice(8, 16));
+      let picked = null;
+      let tried = 0;
+      for (let i = 0; i < list.length && i < 24; i += 12) {
+        const batch = list.slice(i, i + 12);
+        tried += batch.length;
+        picked = await probeBatch(batch);
+        if (picked) break;
+      }
+      this.triedCount = tried;
       if (picked) {
         this.site = picked;
         this.origins = list;
         this.lastError = '';
         if (this.onOrigin) this.onOrigin(picked);
       } else {
-        this.lastError = '所有线路均不可达（已试 ' + Math.min(16, list.length) + ' 条）';
+        this.lastError = '所有线路均不可达（已试 ' + tried + ' 条）';
       }
     })();
     try {
