@@ -142,7 +142,7 @@ function rawRequest(method, url, opts) {
     if (!lib) return reject(new Error('不支持的协议: ' + u.protocol));
 
     const headers = Object.assign(
-      { 'User-Agent': HG_UA, 'Accept-Encoding': 'gzip, deflate, br', Accept: '*/*' },
+      { 'User-Agent': HG_UA, 'Accept-Encoding': 'gzip, deflate', Accept: '*/*' },
       o.headers || {}
     );
     const body = o.body == null ? null : Buffer.isBuffer(o.body) ? o.body : Buffer.from(String(o.body), 'utf8');
@@ -151,13 +151,17 @@ function rawRequest(method, url, opts) {
       headers['Content-Length'] = body.length;
     }
 
+    const limitMs = Math.max(1000, Number(o.timeoutMs) || 15000);
+    // 硬超时兜底：Node 的 timeout 只计 socket 空闲，DNS 解析卡住时不会触发
+    const hardTimer = setTimeout(() => req.destroy(new Error('请求超时')), limitMs + 1500);
     const req = lib.request(
       u,
-      { method: method || 'GET', headers, timeout: Math.max(1000, Number(o.timeoutMs) || 15000) },
+      { method: method || 'GET', headers, timeout: limitMs },
       (res) => {
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
         res.on('end', () => {
+          clearTimeout(hardTimer);
           let buf = Buffer.concat(chunks);
           const enc = String(res.headers['content-encoding'] || '').toLowerCase();
           try {
@@ -172,12 +176,12 @@ function rawRequest(method, url, opts) {
             text: () => buf.toString('utf8'),
           });
         });
-        res.on('error', reject);
-        res.on('aborted', () => reject(new Error('响应中断')));
+        res.on('error', (e) => { clearTimeout(hardTimer); reject(e); });
+        res.on('aborted', () => { clearTimeout(hardTimer); reject(new Error('响应中断')); });
       }
     );
     req.on('timeout', () => req.destroy(new Error('请求超时')));
-    req.on('error', reject);
+    req.on('error', (e) => { clearTimeout(hardTimer); reject(e); });
     if (body) req.write(body);
     req.end();
   });
@@ -264,6 +268,8 @@ class HgClient {
     this.custom = Boolean(opts.custom);
     this.onOrigin = typeof opts.onOrigin === 'function' ? opts.onOrigin : null;
     this.origins = null;
+    this.probing = null;
+    this.lastError = '';
   }
 
   async loadOrigins() {
@@ -296,8 +302,8 @@ class HgClient {
   async originWorks(origin) {
     try {
       const r = await httpFetch('GET', origin + '/api/videos?page=1&size=1', {
-        headers: this.headers({ Accept: 'application/json' }),
-        timeoutMs: 6000,
+        headers: Object.assign(this.headers(), { Referer: origin + '/', Origin: origin, Accept: 'application/json' }),
+        timeoutMs: 4500,
       });
       if (r.status < 200 || r.status >= 300) return false;
       const json = JSON.parse(r.text());
@@ -309,15 +315,28 @@ class HgClient {
 
   async ensureOrigin() {
     if (this.custom || this.origins) return;
-    this.origins = await this.loadOrigins();
-    if (await this.originWorks(this.site)) return;
-    for (const origin of this.origins) {
-      if (origin === this.site) continue;
-      if (await this.originWorks(origin)) {
-        this.site = origin;
-        if (this.onOrigin) this.onOrigin(origin);
-        return;
+    if (this.probing) return this.probing;
+    this.probing = (async () => {
+      const list = [...new Set([this.site].concat(await this.loadOrigins()))];
+      const probeBatch = async (batch) => {
+        const results = await Promise.all(batch.map((origin) => this.originWorks(origin).then((ok) => (ok ? origin : null))));
+        return results.find(Boolean) || null;
+      };
+      let picked = await probeBatch(list.slice(0, 8));
+      if (!picked && list.length > 8) picked = await probeBatch(list.slice(8, 16));
+      if (picked) {
+        this.site = picked;
+        this.origins = list;
+        this.lastError = '';
+        if (this.onOrigin) this.onOrigin(picked);
+      } else {
+        this.lastError = '所有线路均不可达（已试 ' + Math.min(16, list.length) + ' 条）';
       }
+    })();
+    try {
+      await this.probing;
+    } finally {
+      this.probing = null;
     }
   }
 
@@ -356,8 +375,9 @@ class HgClient {
           } catch (_) {}
         }
       }
-      if (/timeout|timed out|超时/i.test(String(e && e.message))) throw new Error('站点请求超时，请稍后重试');
-      throw new Error('无法连接站点，请检查网络或节点');
+      const msg = /timeout|timed out|超时/i.test(String(e && e.message)) ? '站点请求超时，请稍后重试' : '无法连接站点，请检查网络或节点';
+      this.lastError = msg;
+      throw new Error(msg);
     }
   }
 
@@ -862,6 +882,7 @@ function createSpider(env) {
 
       const tagOptions = collectTagOptions(tagsData);
       if (tagOptions.length) classes.push({ type_id: 'tags', type_name: '题材筛选' });
+      classes.push({ type_id: 'diag', type_name: '线路诊断' });
 
       const filters = {};
       if (topicOptions.length) filters.topic = [{ name: '专题', key: 'topic', value: topicOptions }];
@@ -896,7 +917,23 @@ function createSpider(env) {
       const size = 30;
       try {
         let value;
-        if (id === 'topic') {
+        if (id === 'diag') {
+          const status = await client.originWorks(siteOf()).catch(() => false);
+          const detail = client.lastError || (status ? '线路正常，接口返回数据' : '线路无法访问，请检查手机网络或切换网络');
+          return {
+            page,
+            pagecount: page,
+            list: [{
+              vod_id: '/video/diag/',
+              vod_name: '线路 ' + siteOf() + ' · ' + (status ? '正常' : '不通') + ' · ' + detail,
+              vod_pic: '',
+              vod_remarks: '诊断',
+              vod_content: detail,
+              vod_play_from: '诊断',
+              vod_play_url: '状态#' + siteOf(),
+            }],
+          };
+        } else if (id === 'topic') {
           const topic = String(filters.topic || '');
           if (!/^[A-Za-z0-9_-]{1,200}$/.test(topic)) return emptyPage(page, '请选择一个专题');
           const data = await client.publicGet('/api/topics/' + encodeURIComponent(topic) + '?page=' + page + '&size=' + size);
